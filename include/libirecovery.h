@@ -29,13 +29,7 @@ extern "C"
 #include <stdint.h>
 
 #ifndef IRECV_API
-#ifdef IRECV_STATIC
-#define IRECV_API
-#elif defined(_WIN32)
-#define IRECV_API __declspec(dllimport)
-#else
-#define IRECV_API
-#endif
+  #define IRECV_API
 #endif
 
 	enum irecv_mode
@@ -187,12 +181,13 @@ extern "C"
 	IRECV_API irecv_error_t irecv_event_subscribe(irecv_client_t client, irecv_event_type type, irecv_event_cb_t callback, void *user_data);
 	IRECV_API irecv_error_t irecv_event_unsubscribe(irecv_client_t client, irecv_event_type type);
 
-	/* I/O */
-	IRECV_API irecv_error_t irecv_send_file(irecv_client_t client, const char *filename, unsigned int options);
-	IRECV_API irecv_error_t irecv_send_command(irecv_client_t client, const char *command);
-	IRECV_API irecv_error_t irecv_send_command_breq(irecv_client_t client, const char *command, uint8_t b_request);
-	IRECV_API irecv_error_t irecv_send_buffer(irecv_client_t client, unsigned char *buffer, unsigned long length, unsigned int options);
-	IRECV_API irecv_error_t irecv_recv_buffer(irecv_client_t client, char *buffer, unsigned long length);
+/* I/O */
+IRECV_API irecv_error_t irecv_send_file(irecv_client_t client, const char* filename, unsigned int options);
+IRECV_API irecv_error_t irecv_send_command(irecv_client_t client, const char* command);
+IRECV_API irecv_error_t irecv_send_command_breq(irecv_client_t client, const char* command, uint8_t b_request);
+IRECV_API int irecv_command_is_breq(const char* command);
+IRECV_API irecv_error_t irecv_send_buffer(irecv_client_t client, unsigned char* buffer, unsigned long length, unsigned int options);
+IRECV_API irecv_error_t irecv_recv_buffer(irecv_client_t client, char* buffer, unsigned long length);
 
 	/* commands */
 	IRECV_API irecv_error_t irecv_saveenv(irecv_client_t client);
@@ -209,11 +204,18 @@ extern "C"
 	IRECV_API const struct irecv_device_info *irecv_get_device_info_nafiz(irecv_client_t client);
 	// nafiz+
 
-	/* device database queries */
-	IRECV_API irecv_device_t irecv_devices_get_all(void);
-	IRECV_API irecv_error_t irecv_devices_get_device_by_client(irecv_client_t client, irecv_device_t *device);
-	IRECV_API irecv_error_t irecv_devices_get_device_by_product_type(const char *product_type, irecv_device_t *device);
-	IRECV_API irecv_error_t irecv_devices_get_device_by_hardware_model(const char *hardware_model, irecv_device_t *device);
+/* device database queries */
+IRECV_API irecv_device_t irecv_devices_get_all(void);
+IRECV_API irecv_error_t irecv_devices_get_device_by_client(irecv_client_t client, irecv_device_t* device);
+IRECV_API irecv_error_t irecv_devices_get_device_by_product_type(const char* product_type, irecv_device_t* device);
+IRECV_API irecv_error_t irecv_devices_get_device_by_hardware_model(const char* hardware_model, irecv_device_t* device);
+
+/* Persistently adds (or overrides, matched by hardware_model) a device in the user device file.
+ * The entry is available to all subsequent lookups; pointers returned earlier stay valid.
+ * display_name may be NULL: an existing entry keeps its name, a new one is named
+ * "<product_type> (<hardware_model>)". Fails with IRECV_E_INVALID_INPUT if the input is malformed
+ * or if another hardware_model already uses the same chip_id and board_id. */
+IRECV_API irecv_error_t irecv_devices_add(const char* product_type, const char* hardware_model, unsigned int board_id, unsigned int chip_id, const char* display_name);
 
 #ifdef __cplusplus
 }

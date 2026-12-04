@@ -33,6 +33,7 @@
 #include <inttypes.h>
 #include <ctype.h>
 #include <libirecovery.h>
+
 #ifdef HAVE_READLINE
 #include <readline/readline.h>
 #include <readline/history.h>
@@ -118,7 +119,9 @@ static const char *mode_to_str(int mode)
 static void buffer_read_from_filename(const char *filename, char **buffer, uint64_t *length)
 {
 	FILE *f;
-	uint64_t size;
+	char *data = NULL;
+	size_t size = 0;
+	size_t capacity = 0;
 
 	*length = 0;
 
@@ -128,20 +131,35 @@ static void buffer_read_from_filename(const char *filename, char **buffer, uint6
 		return;
 	}
 
-	fseek(f, 0, SEEK_END);
-	size = ftell(f);
-	rewind(f);
+	// read in chunks since the file might not be seekable (e.g. a pipe or /dev/stdin)
+	while (1) {
+		if (capacity - size < 4096 + 1) {
+			size_t new_capacity = capacity ? capacity * 2 : 8192;
+			char *tmp = (char*)realloc(data, new_capacity);
+			if (!tmp) {
+				free(data);
+				fclose(f);
+				return;
+			}
+			data = tmp;
+			capacity = new_capacity;
+		}
+		size_t n = fread(data + size, 1, capacity - size - 1, f);
+		size += n;
+		if (n == 0) {
+			break;
+		}
+	}
 
-	if (size == 0)
-	{
+	if (ferror(f) || size == 0) {
+		free(data);
 		fclose(f);
 		return;
 	}
-
-	*buffer = (char *)malloc(sizeof(char) * (size + 1));
-	fread(*buffer, sizeof(char), size, f);
 	fclose(f);
 
+	data[size] = '\0';
+	*buffer = data;
 	*length = size;
 }
 
@@ -242,12 +260,6 @@ static void print_devices()
 
 		printf("%s %s 0x%02x 0x%04x %s\n", device->product_type, device->hardware_model, device->board_id, device->chip_id, device->display_name);
 	}
-}
-
-static int _is_breq_command(const char *cmd)
-{
-	return (
-		!strcmp(cmd, "go") || !strcmp(cmd, "bootx") || !strcmp(cmd, "reboot") || !strcmp(cmd, "memboot"));
 }
 
 static void parse_command(irecv_client_t client, unsigned char *command, unsigned int size)
@@ -391,18 +403,9 @@ static void init_shell(irecv_client_t client)
 		fflush(stdout);
 		get_input(cmdbuf, sizeof(cmdbuf));
 #endif
-		if (cmd && *cmd)
-		{
-			if (_is_breq_command(cmd))
-			{
-				error = irecv_send_command_breq(client, cmd, 1);
-			}
-			else
-			{
-				error = irecv_send_command(client, cmd);
-			}
-			if (error != IRECV_E_SUCCESS)
-			{
+		if (cmd && *cmd) {
+			error = irecv_send_command_breq(client, cmd, irecv_command_is_breq(cmd));
+			if (error != IRECV_E_SUCCESS) {
 				quit = 1;
 			}
 
@@ -432,13 +435,48 @@ int received_cb(irecv_client_t client, const irecv_event_t *event)
 
 int precommand_cb(irecv_client_t client, const irecv_event_t *event)
 {
-	if (event->type == IRECV_PRECOMMAND)
-	{
-		if (event->data[0] == '/')
-		{
-			parse_command(client, (unsigned char *)event->data, event->size);
+	if (event->type == IRECV_PRECOMMAND) {
+		if (event->data[0] == '/') {
+			parse_command(client, (unsigned char*)event->data, event->size);
 			return -1;
 		}
+
+		char* command = strdup(event->data);
+		if (command == NULL) {
+			fprintf(stderr, "irecovery: %s\n", irecv_strerror(IRECV_E_OUT_OF_MEMORY));
+			return -1;
+		}
+		char* action = strtok(command, " \t");
+		if (action && !strcmp(action, "getenv")) {
+			char* argument = strtok(NULL, " \t");
+			char* trailing = strtok(NULL, " \t");
+			if (argument == NULL) {
+				fprintf(stderr, "getenv: missing variable name\n");
+				free(command);
+				return -1;
+			}
+			if (trailing != NULL) {
+				fprintf(stderr, "getenv: unexpected trailing argument '%s'\n", trailing);
+				free(command);
+				return -1;
+			}
+
+			char* value = NULL;
+			irecv_error_t error = irecv_getenv(client, argument, &value);
+			if (error == IRECV_E_UNSUPPORTED) {
+				free(command);
+				return 0;
+			}
+			if (error != IRECV_E_SUCCESS) {
+				fprintf(stderr, "getenv: %s\n", irecv_strerror(error));
+			} else {
+				printf("%s\n", value);
+				free(value);
+			}
+			free(command);
+			return -1;
+		}
+		free(command);
 	}
 
 	return 0;
@@ -446,32 +484,18 @@ int precommand_cb(irecv_client_t client, const irecv_event_t *event)
 
 int postcommand_cb(irecv_client_t client, const irecv_event_t *event)
 {
-	char *value = NULL;
-	char *action = NULL;
-	char *command = NULL;
-	char *argument = NULL;
-	irecv_error_t error = IRECV_E_SUCCESS;
+	char* action = NULL;
+	char* command = NULL;
 
 	if (event->type == IRECV_POSTCOMMAND)
 	{
 		command = strdup(event->data);
-		action = strtok(command, " ");
-		if (!strcmp(action, "getenv"))
-		{
-			argument = strtok(NULL, " ");
-			error = irecv_getenv(client, argument, &value);
-			if (error != IRECV_E_SUCCESS)
-			{
-				debug("%s\n", irecv_strerror(error));
-				free(command);
-				return error;
-			}
-			printf("%s\n", value);
-			free(value);
+		if (command == NULL) {
+			debug("Out of memory\n");
+			return 0;
 		}
-
-		if (!strcmp(action, "reboot"))
-		{
+		action = strtok(command, " ");
+		if (action && !strcmp(action, "reboot")) {
 			quit = 1;
 		}
 	}
@@ -747,22 +771,14 @@ int main(int argc, char *argv[])
 		debug("%s\n", irecv_strerror(error));
 		break;
 
-	case kSendCommand:
-		if (devinfo->pid == 0x1881)
-		{
-			printf("Shell is not available in Debug USB (KIS) mode.\n");
+		case kSendCommand:
+			if (devinfo->pid == 0x1881) {
+				printf("Shell is not available in Debug USB (KIS) mode.\n");
+				break;
+			}
+			error = irecv_send_command_breq(client, argument, irecv_command_is_breq(argument));
+			debug("%s\n", irecv_strerror(error));
 			break;
-		}
-		if (_is_breq_command(argument))
-		{
-			error = irecv_send_command_breq(client, argument, 1);
-		}
-		else
-		{
-			error = irecv_send_command(client, argument);
-		}
-		debug("%s\n", irecv_strerror(error));
-		break;
 
 	case kSendExploit:
 		if (devinfo->pid == 0x1881)
